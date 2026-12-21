@@ -33,4 +33,15 @@ class CodecSpec extends munit.FunSuite {
       )
     )
   }
+
+  test("encode and decode a field referencing a schema without properties") {
+    val tool = GoogleCloudAiplatformV1Tool(urlContext = Some(Json.Obj()))
+
+    assertEquals(tool.toJson, """{"urlContext":{}}""")
+    assertEquals(GoogleCloudAiplatformV1Tool().toJson, "{}")
+    assertEquals(
+      """{"urlContext":{}}""".fromJson[GoogleCloudAiplatformV1Tool].map(_.urlContext),
+      Right(Some(Json.Obj()))
+    )
+  }
 }

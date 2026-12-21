@@ -466,10 +466,12 @@ def schemasCode(
            val enumType =
              if jsonCodec == JsonCodec.ZioJson then SchemaType.EnumType.Literal
              else SchemaType.EnumType.Nominal(s"$scalaName.${toScalaTypeName(n)}")
-           s"${toComment(t.withTypeDescription)}  ${toScalaName(n)}: ${
-               (if (t.optional) s"${t.scalaType(arrType, jsonCodec, enumType)} = None"
-                else t.scalaType(arrType, jsonCodec, enumType))
-             }"
+           val typeWithDefault = t.typ match
+             // a schema without properties is generated as an alias of an optional json value
+             case SchemaType.Ref(ref, _) if !hasProps(ref) => s"${ref.scalaName} = None"
+             case _ if t.optional                          => s"${t.scalaType(arrType, jsonCodec, enumType)} = None"
+             case _                                        => t.scalaType(arrType, jsonCodec, enumType)
+           s"${toComment(t.withTypeDescription)}  ${toScalaName(n)}: $typeWithDefault"
          }
          .mkString("", ",\n", "")}
         |) {\n  ${`def toJsonString`(scalaName)}\n}\n
@@ -801,11 +803,13 @@ case class Schema(
   })
 
   // required properties first
-  // references wihout properties are excluded
+  // arrays of references without properties are excluded
   def sortedProperties(hasProps: SchemaPath => Boolean): List[(String, Property)] =
     properties
       .filter { (_, prop) =>
-        prop.schemaPath.forall(hasProps(_))
+        prop.typ match
+          case SchemaType.Ref(_, _) => true
+          case _                    => prop.schemaPath.forall(hasProps(_))
       }
       .sortBy(_._2.typ.optional)
 }

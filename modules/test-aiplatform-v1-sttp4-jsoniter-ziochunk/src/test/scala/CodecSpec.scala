@@ -29,4 +29,12 @@ class CodecSpec extends munit.FunSuite {
     assert(args.exists(_.isRight))
     assert(args.flatMap(_.toOption).get == (arg1 = 1, arg2 = (nestedArg1 = "a", nestedArg2 = true, nestedArg3 = None)))
   }
+
+  test("encode and decode a field referencing a schema without properties") {
+    val tool = GoogleCloudAiplatformV1Tool(urlContext = Some(readFromString[example.jsoniter.Json]("{}")))
+
+    assertEquals(writeToString(tool), """{"urlContext":{}}""")
+    assertEquals(writeToString(GoogleCloudAiplatformV1Tool()), "{}")
+    assert(readFromString[GoogleCloudAiplatformV1Tool]("""{"urlContext":{}}""").urlContext.nonEmpty)
+  }
 }

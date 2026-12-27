@@ -207,10 +207,12 @@ lazy val cliBinFile: File = {
   cliTarget / name
 }
 
-lazy val buildCliBinary = taskKey[File]("")
+lazy val buildCliBinary = taskKey[File]("Build the Blood generator used by the Scala tests")
 buildCliBinary := {
-  val built = (cli / Compile / nativeLinkReleaseFast).value
-  IO.copyFile(built, cliBinFile)
+  import scala.sys.process._
+  IO.createDirectory(cliBinFile.getParentFile)
+  val build = Process(Seq("blood", "build", "-o", cliBinFile.getAbsolutePath), file("modules/generator"))
+  if (build.! != 0) sys.error("Blood generator build failed")
   cliBinFile
 }
 
@@ -221,7 +223,7 @@ def codegenTask(
     arrayType: String
 ) = Def.taskDyn {
   val logger = streams.value.log
-  val cliBin = cliBinFile
+  val cliBin = (LocalRootProject / buildCliBinary).value
 
   Def.task {
     val (apiName, apiVersion) = specs
@@ -260,7 +262,7 @@ def codegenTask(
       s"-json-codec=$jsonCodec",
       s"-array-type=$arrayType",
       s"-jsoniter-json-type=_root_.example.jsoniter.Json"
-    ).mkString(" ") ! ProcessLogger(l => logger.info(l), e => errs += e)) match {
+    ) ! ProcessLogger(l => logger.info(l), e => errs += e)) match {
       case 0 => ()
       case c => throw new InterruptedException(s"Failure on code generation: ${errs.mkString("\n")}")
     }

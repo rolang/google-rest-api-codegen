@@ -18,9 +18,16 @@ jobs:
           jvm: temurin:21
           apps: sbt
           power: true
+      - name: Install Blood
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh -o "$RUNNER_TEMP/install-blood.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version 0.0.25
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood test
+        working-directory: modules/generator
       - name: Start up emulators
         run: docker compose up -d 
-      - run: sbt buildCliBinary test
+      - run: sbt test
   publish:
     runs-on: ubuntu-latest
     name: Publish Artifacts

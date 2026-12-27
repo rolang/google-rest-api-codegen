@@ -1,0 +1,141 @@
+namespace codegen
+
+fn optional(n: std.json.DocNode) -> bool {
+    n.get("description").is_some() && !std.text.ascii_lower_str(text(n, "description")).starts_with("required")
+}
+
+fn strings(n: std.json.DocNode, key: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    if n.get(key) is .Some(arr) {
+        let it = arr.elems()
+        while it.next(arr) is .Some(v) { out.push(v.as_str() ?? "") }
+    }
+    out
+}
+
+fn choices(n: std.json.DocNode, key: str) -> Vec<str> {
+    let values = strings(n, "enum")
+    // Discovery documents sometimes list upload modes only in the prose.
+    if values.is_empty() && (key == "uploadType" || key == "upload_protocol") {
+        let parts = text(n, "description").split("\"")
+        for i in 1..parts.len() {
+            if i % 2 == 1 && i+1 < parts.len() && name(parts[i]) == parts[i] {
+                values.push(parts[i].clone())
+            }
+        }
+    }
+    values
+}
+
+fn literals(values: Vec<str>) -> str {
+    let out = Vec.new<str>()
+    for v in values { out.push(quote(v)) }
+    std.text.join(out, " | ")
+}
+
+fn docs(n: std.json.DocNode) -> str {
+    let out = comment(text(n, "description"))
+    let item = n.get("items") ?? n
+    let values = strings(item, "enum")
+    let descriptions = strings(item, "enumDescriptions")
+    for i in 0..std.num.min(values.len(), descriptions.len()) {
+        out.push(comment("${values[i]}: ${descriptions[i]}"))
+    }
+    out
+}
+
+fn scala_type(n: std.json.DocNode, key: str, owner: str, c: Config) -> str {
+    if n.get("items") is .Some(item) {
+        let t = scala_type(item, key, owner, c)
+        let elem = if optional(item) { "Option[$t]" } else { t }
+        return "${c.collection}[$elem]"
+    }
+    let values = choices(n, key)
+    if !values.is_empty() {
+        if c.jsoniter && !owner.is_empty() { return "$owner.${capital(key)}" }
+        return literals(values)
+    }
+    if n.get("additionalProperties") is .Some(prop) {
+        match text(prop, "type") {
+            "string" | "number" | "integer" | "boolean" => {
+                let t = scala_type(prop, "", "", c)
+                if optional(prop) { return "Map[String, Option[$t]]" }
+                return "Map[String, $t]"
+            },
+            _ => return if c.jsoniter { c.json_type.clone() } else { "zio.json.ast.Json.Obj" },
+        }
+    }
+    let reference = text(n, "$$ref")
+    if !reference.is_empty() { return capital(reference) }
+    if n.get("properties").is_some() { return "$owner${capital(key)}" }
+    let format = text(n, "format")
+    match text(n, "type") {
+        "string" if format == "google-datetime" => "java.time.OffsetDateTime",
+        "string" => "String",
+        "integer" if format == "int32" || format == "uint32" => "Int",
+        "integer" if format == "int64" || format == "uint64" => "Long",
+        "number" if format == "float" || format == "double" => "Double",
+        "boolean" => "Boolean",
+        _ => c.json_type.clone(),
+    }
+}
+
+fn codec_import(c: Config) -> str {
+    if c.jsoniter { "import com.github.plokhotnyuk.jsoniter_scala.core.*\n" }
+    else { "import zio.json.*\n" }
+}
+
+fn schema(dir: str, id: str, n: std.json.DocNode, models: Set<str>, c: Config) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let count: u64 = 1
+    let out = "package ${c.pkg}.schemas\n\n"
+    let obj = n.get("properties") ?? n
+    if n.get("properties").is_none() || obj.len() == 0 {
+        out.push("${docs(n)}type $id = Option[${c.json_type}]\n")
+        write(dir, id, out)?
+        return count
+    }
+    out.push(codec_import(c))
+    if c.jsoniter {
+        out.push("import com.github.plokhotnyuk.jsoniter_scala.macros.*\nimport ${c.pkg}.codecs.given\n")
+    }
+    let required_fields = Vec.new<str>()
+    let defaults = Vec.new<str>()
+    let enums = ""
+    for f in members(obj) {
+        let key = f.key_str()
+        let p = f.value
+        let item = p.get("items") ?? p
+        let reference = text(item, "$$ref")
+        let alias = !reference.is_empty() && !models.contains(reference)
+        if alias && p.get("items").is_some() { continue }
+        if item.get("properties").is_some() {
+            count = count + schema(dir, "$id${capital(key)}", item, models, c)?
+        }
+        let values = choices(item, key)
+        if c.jsoniter && !values.is_empty() {
+            enums.push("  enum ${capital(key)} {\n")
+            let descriptions = strings(item, "enumDescriptions")
+            for i in 0..values.len() {
+                if i < descriptions.len() { enums.push(comment(descriptions[i])) }
+                enums.push("    case ${name(values[i])}\n")
+            }
+            enums.push("  }\n")
+        }
+        let prefix = "${docs(p)}  ${name(key)}: "
+        let t = scala_type(p, key, id, c)
+        if alias { defaults.push("$prefix$t = None") }
+        else if optional(p) || flag(p, "readOnly") { defaults.push("${prefix}Option[$t] = None") }
+        else { required_fields.push("$prefix$t") }
+    }
+    for d in move defaults { required_fields.push(move d) }
+    out.push("case class $id(\n${std.text.join(required_fields, ",\n")}\n) {\n  def toJsonString: String = ")
+    if c.jsoniter {
+        out.push("writeToString(this)\n}\n\nobject $id {\n$enums")
+        out.push("  given jsonCodec: JsonValueCodec[$id] =\n    JsonCodecMaker.make(CodecMakerConfig.withAllowRecursiveTypes(true).withDiscriminatorFieldName(None))\n}\n")
+    } else {
+        out.push("$id.jsonCodec.encodeJson(this, None).toString()\n}\n\nobject $id {\n  given jsonCodec: JsonCodec[$id] = JsonCodec.derived[$id]\n}\n")
+    }
+    write(dir, id, out)?
+    count
+}

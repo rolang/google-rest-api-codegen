@@ -51,6 +51,17 @@ See output in `example/out`.
 
 #### Command-line executable usage
 
+The command-line generator is implemented in [Blood](https://github.com/anomalyco/blood)
+under `modules/generator`. Use Blood **0.0.25**. To build and run it without sbt or a JVM:
+
+```sh
+(cd modules/generator && blood build -o codegen)
+modules/generator/codegen -specs=example/pubsub_v1.json -out-dir=out \
+  -out-pkg=gcp.pubsub.v1 -http-source=sttp4 -json-codec=ziojson
+```
+
+The published Scala library and Scala Native CLI sources remain available separately.
+
 ##### Configuration parameters (currently supported):
 
 | Configuration       | Description | Options | Default |
@@ -113,7 +124,21 @@ curl 'https://pubsub.googleapis.com/$discovery/rest?version=v1' > pubsub_v1.json
 
 ### Building and testing
 
-Generate, compile and run tests for generated code
+Run the Blood tests and start the Pub/Sub emulator. `sbt test` builds the
+Blood executable, generates Scala sources, compiles them and runs the Scala tests.
 ```shell
-sbt buildCliBinary test
+(cd modules/generator && blood test)
+docker compose up -d
+sbt test
+docker compose down
+```
+
+To run the same emulator with rootless Podman without a Compose provider:
+
+```sh
+podman run -d --rm --name codegen-pubsub -p 127.0.0.1:8085:8085 \
+  gcr.io/google.com/cloudsdktool/cloud-sdk:542.0.0-emulators \
+  gcloud beta emulators pubsub start --project=any --host-port=0.0.0.0:8085
+sbt test
+podman stop codegen-pubsub
 ```

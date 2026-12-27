@@ -1,0 +1,101 @@
+namespace codegen
+
+test "CLI accepts both argument forms, preserves equals in paths and defaults to List" {
+    let (input, c) = parse_args([
+        "-specs=stdin", "-out-dir", "dir=a", "-out-pkg=gcp.test",
+        "-HTTP-SOURCE=Sttp4", "-json-codec", "ZioJson",
+    ])?
+    assert input == "stdin"
+    assert c.dir == "dir=a"
+    assert c.collection == "List"
+    assert !c.jsoniter
+}
+
+test "Jsoniter requires an explicit raw JSON type" {
+    let result = try parse_args([
+        "-specs=stdin", "-out-dir=out", "-out-pkg=gcp.test",
+        "-http-source=Sttp4", "-json-codec=Jsoniter",
+    ])
+    assert result.is_err()
+}
+
+test "resource patterns match full dotted paths with exclusions taking priority" {
+    let patterns: Vec<str> = ["projects.*", "!*.snapshots", "operations"]
+    assert included("projects.topics.subscriptions", patterns)
+    assert !included("projects.topics.snapshots", patterns)
+    assert !included("projects", patterns)
+    assert included("operations", patterns)
+    assert included("projects.topics", ["!operations"])
+    assert !included("projects.topics", ["!projects.*"])
+    assert matches("projects.topics.subscriptions", "pro*ts.*.sub*")
+}
+
+test "nested schemas, enum arrays, empty references and flat paths" {
+    let spec = r#"{
+      "name": "demo", "baseUrl": "https://example.org/", "rootUrl": "https://example.org/",
+      "schemas": {
+        "Empty": {},
+        "Post": {"properties": {
+          "data": {"$ref": "Empty"},
+          "type": {"type": "string", "description": "Required."},
+          "meta": {"properties": {"ready": {"type": "boolean"}}},
+          "tags": {"type": "array", "items": {"type": "string", "enum": ["A","B"]}}
+        }}
+      },
+      "resources": {"blogPosts": {"resources": {"articles": {"methods": {
+        "get": {"httpMethod":"GET", "path": "{+name}", "flatPath": "posts/{id}:read",
+          "parameters": {"name": {"location":"path"}, "a.b": {"type":"string","location":"query"}},
+          "response": {"$ref":"Post"}}
+      }}}}}
+    }"#
+    provide { std.sys.MemFs } {
+        let c = Config { dir: "out", pkg: "gcp.client", collection: "Vector",
+            json_type: "example.Json", jsoniter: true, filters: [] }
+        assert generate(spec, c)? == 6
+        let model = std.sys.Fs.read_text("out/gcp/client/schemas/Post.scala")?
+        assert model.contains("`type`: String")
+        assert model.contains("data: Empty = None")
+        assert model.contains("meta: PostMeta")
+        assert model.contains("tags: Vector[Post.Tags]")
+        assert model.contains("enum Tags")
+        let client = std.sys.Fs.read_text("out/gcp/client/resources/blog_posts/Articles.scala")?
+        assert client.contains("id: String")
+        assert client.contains(r#"s"${id}:read""#)
+        assert client.contains(r#"Map("a.b" -> p.toString)"#)
+        assert client.contains("response(asJson[Post])")
+    }
+}
+
+test "ZioJson media upload selects simple protocol and preserves the upload path" {
+    let spec = r#"{
+      "name": "media", "baseUrl": "https://example.org/v1/", "rootUrl": "https://example.org/",
+      "parameters": {"uploadType": {"location": "query", "type": "string",
+          "description": "One of \"media\", \"multipart\"."}},
+      "schemas": {"Item": {"properties": {
+          "state": {"type": "string", "enum": ["OPEN","DONE"], "description": "Optional state."}
+      }}},
+      "resources": {"items": {"methods": {"upload": {
+        "httpMethod": "POST", "supportsMediaUpload": true, "request": {"$ref":"Item"},
+        "path": "v1/{+parent}", "flatPath": "v1/items/{id}",
+        "mediaUpload": {"protocols": {
+          "resumable": {"path": "/resumable/upload/v1/{+parent}"},
+          "simple": {"path": "/upload/v1/{+parent}"}
+        }}
+      }}}}
+    }"#
+    provide { std.sys.MemFs } {
+        let (_, c) = parse_args(["-specs=stdin", "-out-dir=out", "-out-pkg=gcp.test",
+            "-http-source=Sttp4", "-json-codec=ZioJson", "-array-type=Array"])?
+        assert c.collection == "Array"
+        assert generate(spec, c)? == 4
+        let model = std.sys.Fs.read_text("out/gcp/test/schemas/Item.scala")?
+        assert model.contains(r#"state: Option["OPEN" | "DONE"] = None"#)
+        let client = std.sys.Fs.read_text("out/gcp/test/resources/Items.scala")?
+        assert client.contains(r#"uploadProtocol: "resumable" | "simple" = "simple""#)
+        assert client.contains(r#"QueryParameters(uploadType = Some("media"))"#)
+        assert client.contains(r#"PathSegment("upload")"#)
+        assert client.contains("PathSegment(id)")
+        assert client.contains("response(asEmptyResponse)")
+        assert !client.contains("request: Item")
+    }
+}

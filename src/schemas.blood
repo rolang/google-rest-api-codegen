@@ -102,6 +102,7 @@ fn schema(dir: str, id: str, n: std.json.DocNode, models: Set<str>, c: Config) -
     let required_fields = Vec.new<str>()
     let defaults = Vec.new<str>()
     let enums = ""
+    let unions = Set.new<str>()
     for f in members(obj) {
         let key = f.key_str()
         let p = f.value
@@ -122,7 +123,21 @@ fn schema(dir: str, id: str, n: std.json.DocNode, models: Set<str>, c: Config) -
             }
             enums.push("  }\n")
         }
-        let prefix = "${docs(p)}  ${name(key)}: "
+        // ZIO JSON 1.x cannot derive codecs for literal unions inside products.
+        // Fields with the same union share one codec regardless of value order.
+        if !c.jsoniter && !values.is_empty() {
+            values.sort()
+            let union = literals(values)
+            if unions.insert(union.clone()) {
+                enums.push("  private given enumCodec${unions.len()}: JsonCodec[$union] =\n")
+                enums.push("    JsonCodec[String].transformOrFail[$union]({\n")
+                for v in values { enums.push("      case ${quote(v)} => Right(${quote(v)})\n") }
+                enums.push("      case other => Left(\"Invalid enum value: \" + other)\n    }, identity)\n")
+            }
+        }
+        // The ZIO JSON macro cannot distinguish this accessor from case class copy().
+        let field = if !c.jsoniter && key == "copy" { "@jsonField(\"copy\") copyValue" } else { name(key) }
+        let prefix = "${docs(p)}  $field: "
         let t = scala_type(p, key, id, c)
         if alias { defaults.push("$prefix$t = None") }
         else if optional(p) || flag(p, "readOnly") { defaults.push("${prefix}Option[$t] = None") }
@@ -134,7 +149,7 @@ fn schema(dir: str, id: str, n: std.json.DocNode, models: Set<str>, c: Config) -
         out.push("writeToString(this)\n}\n\nobject $id {\n$enums")
         out.push("  given jsonCodec: JsonValueCodec[$id] =\n    JsonCodecMaker.make(CodecMakerConfig.withAllowRecursiveTypes(true).withDiscriminatorFieldName(None))\n}\n")
     } else {
-        out.push("$id.jsonCodec.encodeJson(this, None).toString()\n}\n\nobject $id {\n  given jsonCodec: JsonCodec[$id] = JsonCodec.derived[$id]\n}\n")
+        out.push("$id.jsonCodec.encodeJson(this, None).toString()\n}\n\nobject $id {\n${enums}  given jsonCodec: JsonCodec[$id] = JsonCodec.derived[$id]\n}\n")
     }
     write(dir, id, out)?
     count

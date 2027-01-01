@@ -1,4 +1,4 @@
-ThisBuild / scalaVersion := "3.8.3"
+ThisBuild / scalaVersion := "3.10.1"
 ThisBuild / publish / skip := true
 
 lazy val testSettings = Seq(
@@ -6,15 +6,15 @@ lazy val testSettings = Seq(
   scalacOptions -= "-Xfatal-warnings"
 )
 
-val sttpClient4Version = "4.0.13"
+val sttpClient4Version = "4.2.0"
 
-val zioVersion = "2.1.23"
+val zioVersion = "2.2.0"
 
-val zioJsonVersion = "0.8.0"
+val zioJsonVersion = "1.1.3"
 
-val jsoniterVersion = "2.38.12"
+val jsoniterVersion = "2.46.0"
 
-val munitVersion = "1.2.1"
+val munitVersion = "1.3.7"
 
 addCommandAlias("fmt", "all scalafmtSbt scalafmt test:scalafmt")
 

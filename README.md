@@ -46,15 +46,17 @@ curl -fsSL 'https://pubsub.googleapis.com/$discovery/rest?version=v1' -o pubsub_
 
 The CLI writes files under `src/main/scala/gcp/pubsub/v1`. Use a dedicated
 package: regeneration overwrites matching files and leaves older files in place.
+With ZIO JSON, a property named `copy` becomes `copyValue` in Scala to avoid a
+conflict with the case class `copy` method. Its JSON key remains `copy`.
 
 For this example, add the following to `build.sbt` and run `sbt compile`:
 
 ```scala
-scalaVersion := "3.8.3"
+scalaVersion := "3.10.1"
 Compile / scalacOptions += "-Xmax-inlines:64"
 libraryDependencies ++= Seq(
-  "com.softwaremill.sttp.client4" %% "core" % "4.0.13",
-  "dev.zio" %% "zio-json" % "0.8.0"
+  "com.softwaremill.sttp.client4" %% "core" % "4.2.0",
+  "dev.zio" %% "zio-json" % "1.1.3"
 )
 ```
 
@@ -78,7 +80,7 @@ Both `-key=value` and `-key value` are supported.
 | `-http-source` | Required. `sttp4`. |
 | `-json-codec` | Required. `ziojson` or `jsoniter`. |
 | `-jsoniter-json-type` | Required for Jsoniter. Fully qualified Scala type for raw JSON values. |
-| `-array-type` | `List` (default), `Vector`, `Array`, or `ZioChunk`. For `ZioChunk`, add `"dev.zio" %% "zio" % "2.1.23"`. |
+| `-array-type` | `List` (default), `Vector`, `Array`, or `ZioChunk`. For `ZioChunk`, add `"dev.zio" %% "zio" % "2.2.0"`. |
 | `-include-resources` | Comma-separated resource paths. `*` matches across dots. Prefix exclusions with `!`; exclusions take priority. All schemas are still generated. |
 
 ### Jsoniter example
@@ -90,8 +92,8 @@ type with a `JsonValueCodec` for arbitrary JSON values.
 
 ```scala
 libraryDependencies ++= Seq(
-  "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-core" % "2.38.12",
-  "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-macros" % "2.38.12" % "compile-internal"
+  "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-core" % "2.46.0",
+  "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-macros" % "2.46.0" % "compile-internal"
 )
 ```
 

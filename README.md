@@ -68,6 +68,73 @@ import gcp.pubsub.v1.resources.projects.Topics
 val request = Topics.get(projectsId = "my-project", topicsId = "my-topic")
 ```
 
+### Generate sources automatically with sbt 2
+
+To generate the client during `sbt compile`, keep `pubsub_v1.json` next to
+`build.sbt` and add the snippet below alongside the Scala and library settings
+above. Skip the manual generation step, or remove its output first to avoid
+duplicate classes. This example uses `curl` and JDK 17+.
+
+Choose a [release](https://github.com/rolang/google-rest-api-codegen/releases)
+that includes CLI binaries. Replace `vX.Y.Z` with its tag, select the asset for
+your platform from the table above, and paste its SHA-256 from `SHA256SUMS`.
+
+```scala
+lazy val codegenCli = taskKey[File]("Fetch the pinned Google REST API generator")
+
+codegenCli := Def.uncached {
+  import scala.sys.process.*
+  import java.nio.file.{Files, StandardCopyOption}
+  import java.security.MessageDigest
+
+  val tag = "vX.Y.Z"
+  val asset = "gcp-codegen-linux-x86_64"
+  val sha256 = "<SHA-256 for this asset>"
+  val url = s"https://github.com/rolang/google-rest-api-codegen/releases/download/$tag/$asset"
+  val dir = file(sys.props("user.home")) / ".cache" / "gcp-codegen" / tag
+  val cli = dir / asset
+
+  def verified(f: File): Boolean =
+    f.isFile && java.util.HexFormat.of().formatHex(
+      MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(f.toPath))
+    ) == sha256
+
+  if (!verified(cli)) {
+    IO.createDirectory(dir)
+    val tmp = Files.createTempFile(dir.toPath, asset, ".part")
+    try {
+      if (Seq("curl", "-fsSL", url, "-o", tmp.toString).! != 0)
+        sys.error(s"Download failed: $url")
+      if (!verified(tmp.toFile)) sys.error(s"Checksum mismatch: $asset")
+      Files.move(tmp, cli.toPath, StandardCopyOption.ATOMIC_MOVE)
+    } finally Files.deleteIfExists(tmp)
+  }
+  if (!cli.canExecute && !cli.setExecutable(true)) sys.error(s"Cannot execute $cli")
+  cli
+}
+
+Compile / sourceGenerators += Def.task {
+  Def.uncached {
+    import scala.sys.process.*
+    val cli = codegenCli.value
+    val spec = baseDirectory.value / "pubsub_v1.json"
+    val out = (Compile / sourceManaged).value / "pubsub"
+    IO.delete(out)
+    val command = Seq(
+      cli.getAbsolutePath, s"-specs=$spec", s"-out-dir=$out",
+      "-out-pkg=gcp.pubsub.v1", "-http-source=sttp4", "-json-codec=ziojson"
+    )
+    if (command.! != 0) sys.error("Pub/Sub client generation failed")
+    (out ** "*.scala").get()
+  }
+}
+```
+
+Run `sbt compile`. The CLI stays in `~/.cache/gcp-codegen/<tag>/` across
+`sbt clean` runs. `Def.uncached` makes sbt check the binary and regenerate
+managed sources when you compile, so edits to the discovery document take
+effect without another download.
+
 ## CLI options
 
 Both `-key=value` and `-key value` are supported.

@@ -22,21 +22,8 @@ lazy val root = (project in file("."))
   .aggregate(exampleJsoniterJson)
   .aggregate(testProjects.componentProjects.map(p => LocalProject(p.id)) *)
 
-// for supporting code inspection / testing of generated code via test_gen.sh script
-lazy val testLocal = (project in file("test-local"))
-  .dependsOn(exampleJsoniterJson)
-  .settings(
-    libraryDependencies ++= Seq(
-      "com.softwaremill.sttp.client4" %% "core" % sttpClient4Version,
-      "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-core" % jsoniterVersion,
-      "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-macros" % jsoniterVersion % "compile-internal",
-      "dev.zio" %% "zio-json" % zioJsonVersion,
-      "dev.zio" %% "zio" % zioVersion
-    )
-  )
-
 lazy val exampleJsoniterJson = project
-  .in(file("modules/example-jsoniter-json/shared"))
+  .in(file("modules/example-jsoniter-json"))
   .settings(
     libraryDependencies ++= Seq(
       "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-core" % jsoniterVersion,
@@ -111,7 +98,8 @@ buildCliBinary := {
   import scala.sys.process._
   val cliBinFile = target.value / "gcp-codegen"
   IO.createDirectory(cliBinFile.getParentFile)
-  val build = Process(Seq("blood", "build", "-o", cliBinFile.getAbsolutePath), file("modules/generator"))
+  val repoRoot = baseDirectory.value.getParentFile.getParentFile
+  val build = Process(Seq("blood", "build", "-o", cliBinFile.getAbsolutePath), repoRoot)
   if (build.! != 0) sys.error("Blood generator build failed")
   cliBinFile
 }
@@ -121,54 +109,27 @@ def codegenTask(
     httpSource: String,
     jsonCodec: String,
     arrayType: String
-) = Def.taskDyn {
+) = Def.task {
+  import scala.sys.process._
   val logger = streams.value.log
   val cliBin = (LocalRootProject / buildCliBinary).value
+  val (apiName, apiVersion) = specs
+  val spec = (LocalRootProject / baseDirectory).value.getParentFile / "specs" / s"${apiName}_$apiVersion.json"
+  val out = (Compile / sourceManaged).value / "scala"
+  val pkg = s"gcp.$apiName.$apiVersion.${httpSource}_${jsonCodec}_${arrayType}".toLowerCase()
 
-  Def.task {
-    val (apiName, apiVersion) = specs
-
-    val outDir = (Compile / sourceManaged).value
-    val outPathRel = outDir.relativeTo(new File(".")).map(_.getPath()).getOrElse("")
-    val outSrcDir = outDir / "scala"
-
-    @scala.annotation.tailrec
-    def listFilesRec(dir: List[File], res: List[File]): List[File] =
-      dir match {
-        case x :: xs =>
-          val (dirs, files) = IO.listFiles(x).toList.partition(_.isDirectory())
-          listFilesRec(dirs ::: xs, files ::: res)
-        case Nil => res
-      }
-
-    import sys.process.*
-    logger.info(s"Generating test sources")
-
-    def resourcePath(resource: String) =
-      s"modules/test-resources/src/main/resources/$resource"
-
-    IO.delete(outSrcDir)
-    IO.createDirectory(outSrcDir)
-
-    val basePkgName = s"gcp.$apiName.$apiVersion.${httpSource}_${jsonCodec}_${arrayType}".toLowerCase()
-
-    val errs = scala.collection.mutable.ListBuffer.empty[String]
-    (List(
-      cliBin.getAbsolutePath,
-      s"-specs=${resourcePath(s"${apiName}_$apiVersion.json")}",
-      s"-out-dir=${outSrcDir.getPath()}",
-      s"-out-pkg=$basePkgName",
-      s"-http-source=$httpSource",
-      s"-json-codec=$jsonCodec",
-      s"-array-type=$arrayType",
-      s"-jsoniter-json-type=_root_.example.jsoniter.Json"
-    ) ! ProcessLogger(l => logger.info(l), e => errs += e)) match {
-      case 0 => ()
-      case c => throw new InterruptedException(s"Failure on code generation: ${errs.mkString("\n")}")
-    }
-
-    val files = listFilesRec(List(outDir), Nil)
-    IO.delete(outDir / ".scala-build")
-    files
-  }
+  IO.delete(out)
+  val command = Seq(
+    cliBin.getAbsolutePath,
+    s"-specs=$spec",
+    s"-out-dir=$out",
+    s"-out-pkg=$pkg",
+    s"-http-source=$httpSource",
+    s"-json-codec=$jsonCodec",
+    s"-array-type=$arrayType",
+    "-jsoniter-json-type=_root_.example.jsoniter.Json"
+  )
+  if ((command ! ProcessLogger(l => logger.info(l), e => logger.error(e))) != 0)
+    sys.error(s"Failed to generate $pkg")
+  (out ** "*.scala").get
 }

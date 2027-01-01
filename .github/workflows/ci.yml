@@ -28,10 +28,11 @@ jobs:
           sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood test
-        working-directory: modules/generator
       - name: Start up emulators
+        working-directory: tests/scala
         run: docker compose up -d
       - run: sbt test
+        working-directory: tests/scala
   build:
     strategy:
       fail-fast: false
@@ -52,14 +53,13 @@ jobs:
           sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Build and smoke-test CLI
-        working-directory: modules/generator
         run: |
           blood build --release -o ${{ matrix.asset }}
-          ./${{ matrix.asset }} -specs=../../example/pubsub_v1.json -out-dir=out -out-pkg=gcp.pubsub.v1 -http-source=sttp4 -json-codec=ziojson
+          ./examples/generate.sh ./${{ matrix.asset }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
-          path: modules/generator/${{ matrix.asset }}
+          path: ${{ matrix.asset }}
           if-no-files-found: error
   publish:
     needs: [test, build]

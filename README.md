@@ -31,7 +31,7 @@ install -m 755 gcp-codegen-linux-x86_64 ./gcp-codegen
 ## Generate a Pub/Sub client
 
 Run these commands from the root of your Scala project. You can also use the
-[bundled Pub/Sub document](example/pubsub_v1.json) instead of downloading it.
+[bundled Pub/Sub document](examples/pubsub_v1.json) instead of downloading it.
 
 ```sh
 curl -fsSL 'https://pubsub.googleapis.com/$discovery/rest?version=v1' -o pubsub_v1.json
@@ -84,7 +84,7 @@ Both `-key=value` and `-key value` are supported.
 ### Jsoniter example
 
 Keep the sttp dependency, replace `zio-json` with these dependencies, and copy
-the [example raw JSON type and codec](modules/example-jsoniter-json/shared/src/main/scala/json.scala)
+the [example raw JSON type and codec](tests/scala/modules/example-jsoniter-json/src/main/scala/json.scala)
 into your Scala sources. You can share this type across clients or supply your own
 type with a `JsonValueCodec` for arbitrary JSON values.
 
@@ -107,24 +107,33 @@ Install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30).
 From the repository root:
 
 ```sh
-(cd modules/generator && blood test && blood build --release -o ../../gcp-codegen)
-./gcp-codegen -specs=example/pubsub_v1.json -out-dir=out -out-pkg=gcp.pubsub.v1 \
-  -http-source=sttp4 -json-codec=ziojson
+blood check
+blood test
+blood build --release -o gcp-codegen
+./examples/generate.sh
 ```
 
+The generator lives in `src/`, with Blood tests in `tests/generator_tests.blood`.
+The example script generates a Pub/Sub client in `examples/out/`.
+
+### Scala integration tests
+
 The Scala integration tests require a JDK, sbt, and the Pub/Sub emulator on
-port 8085. `sbt test` builds the Blood CLI, generates Scala for 24 configurations,
-compiles the clients, and runs the codec and emulator tests.
+port 8085. The sbt project in `tests/scala` builds the Blood CLI automatically,
+generates clients from `tests/specs` for 24 configurations, compiles them, and
+runs the codec and emulator tests. From the repository root:
 
 ```sh
+cd tests/scala
 docker compose up -d
 sbt test
 docker compose down
 ```
 
-With rootless Podman:
+Alternatively, from the repository root with rootless Podman:
 
 ```sh
+cd tests/scala
 podman run -d --rm --name codegen-pubsub -p 127.0.0.1:8085:8085 \
   gcr.io/google.com/cloudsdktool/cloud-sdk:542.0.0-emulators \
   gcloud beta emulators pubsub start --project=any --host-port=0.0.0.0:8085

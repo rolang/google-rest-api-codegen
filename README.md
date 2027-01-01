@@ -115,20 +115,21 @@ blood build --release -o gcp-codegen
 ./examples/generate.sh
 ```
 
-The generator lives in `src/`, with Blood tests in `tests/generator_tests.blood`.
+The generator lives in `src/`, with Blood tests in `src/generator_tests.blood`.
 The example script generates a Pub/Sub client in `examples/out/`.
 
 ### Scala integration tests
 
-The Scala integration tests require a JDK, sbt, and the Pub/Sub emulator on
+The Scala integration tests require a JDK, sbt 2, and the Pub/Sub emulator on
 port 8085. The sbt project in `tests/scala` builds the Blood CLI automatically,
 generates clients from `tests/specs` for 24 configurations, compiles them, and
-runs the codec and emulator tests. From the repository root:
+runs the codec and emulator tests. The build pins sbt 2.1.4. Use `sbt testFull`
+to run all tests or `sbt test` for incremental testing. From the repository root:
 
 ```sh
 cd tests/scala
 docker compose up -d
-sbt test
+sbt testFull
 docker compose down
 ```
 
@@ -139,7 +140,7 @@ cd tests/scala
 podman run -d --rm --name codegen-pubsub -p 127.0.0.1:8085:8085 \
   gcr.io/google.com/cloudsdktool/cloud-sdk:542.0.0-emulators \
   gcloud beta emulators pubsub start --project=any --host-port=0.0.0.0:8085
-sbt test
+sbt testFull
 podman stop codegen-pubsub
 ```
 

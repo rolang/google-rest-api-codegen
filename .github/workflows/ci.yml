@@ -31,7 +31,7 @@ jobs:
       - name: Start up emulators
         working-directory: tests/scala
         run: docker compose up -d
-      - run: sbt test
+      - run: sbt testFull
         working-directory: tests/scala
   build:
     strategy:

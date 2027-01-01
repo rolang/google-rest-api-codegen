@@ -1,5 +1,6 @@
 Package {
     name: "codegen"
+    src: "src"
     version: "0.1.0"
     entry: "codegen.main"
     toolchain: "0.0.30"

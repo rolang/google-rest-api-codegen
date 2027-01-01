@@ -1,5 +1,5 @@
-ThisBuild / scalaVersion := "3.10.1"
-ThisBuild / publish / skip := true
+scalaVersion := "3.10.1"
+publish / skip := true
 
 lazy val testSettings = Seq(
   Compile / scalacOptions ++= Seq("-Xmax-inlines:64"),
@@ -16,7 +16,7 @@ val jsoniterVersion = "2.46.0"
 
 val munitVersion = "1.3.7"
 
-addCommandAlias("fmt", "all scalafmtSbt scalafmt test:scalafmt")
+addCommandAlias("fmt", "all scalafmtSbt scalafmt Test/scalafmt")
 
 lazy val root = (project in file("."))
   .aggregate(exampleJsoniterJson)
@@ -94,8 +94,9 @@ lazy val testProjects: CompositeProject = new CompositeProject {
 }
 
 lazy val buildCliBinary = taskKey[File]("Build the Blood generator used by the Scala tests")
-buildCliBinary := {
-  import scala.sys.process._
+// Blood sources and discovery documents are external inputs to sbt's task cache.
+LocalRootProject / buildCliBinary := Def.uncached {
+  import scala.sys.process.*
   val cliBinFile = target.value / "gcp-codegen"
   IO.createDirectory(cliBinFile.getParentFile)
   val repoRoot = baseDirectory.value.getParentFile.getParentFile
@@ -110,26 +111,28 @@ def codegenTask(
     jsonCodec: String,
     arrayType: String
 ) = Def.task {
-  import scala.sys.process._
-  val logger = streams.value.log
-  val cliBin = (LocalRootProject / buildCliBinary).value
-  val (apiName, apiVersion) = specs
-  val spec = (LocalRootProject / baseDirectory).value.getParentFile / "specs" / s"${apiName}_$apiVersion.json"
-  val out = (Compile / sourceManaged).value / "scala"
-  val pkg = s"gcp.$apiName.$apiVersion.${httpSource}_${jsonCodec}_${arrayType}".toLowerCase()
+  Def.uncached {
+    import scala.sys.process.*
+    val logger = streams.value.log
+    val cliBin = (LocalRootProject / buildCliBinary).value
+    val (apiName, apiVersion) = specs
+    val spec = (LocalRootProject / baseDirectory).value.getParentFile / "specs" / s"${apiName}_$apiVersion.json"
+    val out = (Compile / sourceManaged).value / "scala"
+    val pkg = s"gcp.$apiName.$apiVersion.${httpSource}_${jsonCodec}_${arrayType}".toLowerCase()
 
-  IO.delete(out)
-  val command = Seq(
-    cliBin.getAbsolutePath,
-    s"-specs=$spec",
-    s"-out-dir=$out",
-    s"-out-pkg=$pkg",
-    s"-http-source=$httpSource",
-    s"-json-codec=$jsonCodec",
-    s"-array-type=$arrayType",
-    "-jsoniter-json-type=_root_.example.jsoniter.Json"
-  )
-  if ((command ! ProcessLogger(l => logger.info(l), e => logger.error(e))) != 0)
-    sys.error(s"Failed to generate $pkg")
-  (out ** "*.scala").get
+    IO.delete(out)
+    val command = Seq(
+      cliBin.getAbsolutePath,
+      s"-specs=$spec",
+      s"-out-dir=$out",
+      s"-out-pkg=$pkg",
+      s"-http-source=$httpSource",
+      s"-json-codec=$jsonCodec",
+      s"-array-type=$arrayType",
+      "-jsoniter-json-type=_root_.example.jsoniter.Json"
+    )
+    if ((command ! ProcessLogger(l => logger.info(l), e => logger.error(e))) != 0)
+      sys.error(s"Failed to generate $pkg")
+    (out ** "*.scala").get()
+  }
 }

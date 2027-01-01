@@ -103,7 +103,7 @@ libraryDependencies ++= Seq(
 
 ## Build and test from source
 
-Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25).
+Install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30).
 From the repository root:
 
 ```sh

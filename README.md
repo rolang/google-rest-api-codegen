@@ -14,10 +14,8 @@ The standalone CLI needs neither a JVM nor a Blood installation.
 | Linux x86-64 | `gcp-codegen-linux-x86_64` |
 | Linux ARM64 | `gcp-codegen-linux-arm64` |
 | macOS Apple Silicon | `gcp-codegen-macos-arm64` |
-| Windows x86-64 | `gcp-codegen-windows-x86_64.exe` |
 
 On Linux or macOS, rename the download to `gcp-codegen` and run `chmod +x gcp-codegen`.
-On Windows, rename it to `gcp-codegen.exe` and run `.\gcp-codegen.exe` in PowerShell.
 Each release includes `SHA256SUMS` for verifying downloads before renaming them.
 
 For example, on Linux x86-64:
@@ -136,6 +134,6 @@ podman stop codegen-pubsub
 
 ## Releases
 
-Pushing a `v*` tag runs the tests and builds the four binaries. After all jobs
+Pushing a `v*` tag runs the tests and builds the three binaries. After all jobs
 pass, CI attaches the binaries and checksums to the matching GitHub release,
 creating it if needed. Branch pushes and pull requests do not publish releases.

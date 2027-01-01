@@ -43,26 +43,14 @@ jobs:
             asset: gcp-codegen-linux-arm64
           - runner: macos-15
             asset: gcp-codegen-macos-arm64
-          - runner: windows-2025
-            asset: gcp-codegen-windows-x86_64.exe
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
       - name: Install Blood
-        if: runner.os != 'Windows'
         run: |
           curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install-blood.sh"
           sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Install Blood on Windows
-        if: runner.os == 'Windows'
-        run: |
-          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP/install-blood.ps1"
-          & "$env:RUNNER_TEMP/install-blood.ps1" -Version $env:BLOOD_VERSION -InstallRoot "$env:LOCALAPPDATA\Programs\Blood" -NoPathUpdate
-          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
-      - name: Configure the Windows SDK and MSVC
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
       - name: Build and smoke-test CLI
         working-directory: modules/generator
         run: |

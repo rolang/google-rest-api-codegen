@@ -109,7 +109,7 @@ lazy val testProjects: CompositeProject = new CompositeProject {
 lazy val buildCliBinary = taskKey[File]("Build the Blood generator used by the Scala tests")
 buildCliBinary := {
   import scala.sys.process._
-  val cliBinFile = target.value / (if (scala.util.Properties.isWin) "gcp-codegen.exe" else "gcp-codegen")
+  val cliBinFile = target.value / "gcp-codegen"
   IO.createDirectory(cliBinFile.getParentFile)
   val build = Process(Seq("blood", "build", "-o", cliBinFile.getAbsolutePath), file("modules/generator"))
   if (build.! != 0) sys.error("Blood generator build failed")

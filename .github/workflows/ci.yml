@@ -7,6 +7,10 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.run_id || github.ref }}
   cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  BLOOD_VERSION: 0.0.25
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -20,44 +24,76 @@ jobs:
           power: true
       - name: Install Blood
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh -o "$RUNNER_TEMP/install-blood.sh"
-          sh "$RUNNER_TEMP/install-blood.sh" --version 0.0.25
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install-blood.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood test
         working-directory: modules/generator
       - name: Start up emulators
-        run: docker compose up -d 
+        run: docker compose up -d
       - run: sbt test
-  publish:
-    runs-on: ubuntu-latest
-    name: Publish Artifacts
-    needs: [test]
-    if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/master')
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            asset: gcp-codegen-linux-x86_64
+          - runner: ubuntu-24.04-arm
+            asset: gcp-codegen-linux-arm64
+          - runner: macos-15
+            asset: gcp-codegen-macos-arm64
+          - runner: windows-2025
+            asset: gcp-codegen-windows-x86_64.exe
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
-      - uses: coursier/cache-action@v6
-      - uses: VirtusLab/scala-cli-setup@main
-        with:
-          jvm: temurin:21
-          apps: sbt
-      - name: Import signing key
-        if: env.PGP_SECRET != '' && env.PGP_PASSPHRASE == ''
-        env:
-          PGP_SECRET: ${{ secrets.PGP_SECRET }}
-          PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}
-        run: echo $PGP_SECRET | base64 -d -i - | gpg --import
-
-      - name: Import signing key and strip passphrase
-        if: env.PGP_SECRET != '' && env.PGP_PASSPHRASE != ''
-        env:
-          PGP_SECRET: ${{ secrets.PGP_SECRET }}
-          PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}
+      - name: Install Blood
+        if: runner.os != 'Windows'
         run: |
-          echo "$PGP_SECRET" | base64 -d -i - > /tmp/signing-key.gpg
-          echo "$PGP_PASSPHRASE" | gpg --pinentry-mode loopback --passphrase-fd 0 --import /tmp/signing-key.gpg
-          (echo "$PGP_PASSPHRASE"; echo; echo) | gpg --command-fd 0 --pinentry-mode loopback --change-passphrase $(gpg --list-secret-keys --with-colons 2> /dev/null | grep '^sec:' | cut --delimiter ':' --fields 5 | tail -n 1)
-      - name: Publish
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install-blood.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install Blood on Windows
+        if: runner.os == 'Windows'
+        run: |
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP/install-blood.ps1"
+          & "$env:RUNNER_TEMP/install-blood.ps1" -Version $env:BLOOD_VERSION -InstallRoot "$env:LOCALAPPDATA\Programs\Blood" -NoPathUpdate
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+      - name: Configure the Windows SDK and MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Build and smoke-test CLI
+        working-directory: modules/generator
+        run: |
+          blood build --release -o ${{ matrix.asset }}
+          ./${{ matrix.asset }} -specs=../../example/pubsub_v1.json -out-dir=out -out-pkg=gcp.pubsub.v1 -http-source=sttp4 -json-codec=ziojson
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: modules/generator/${{ matrix.asset }}
+          if-no-files-found: error
+  publish:
+    needs: [test, build]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gcp-codegen-*
+          merge-multiple: true
+          path: dist
+      - name: Attach binaries to the GitHub release
         env:
-          SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
-          SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
-        run: sbt publishSigned sonaRelease
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        working-directory: dist
+        run: |
+          sha256sum gcp-codegen-* > SHA256SUMS
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" gcp-codegen-* SHA256SUMS --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes gcp-codegen-* SHA256SUMS
+          fi

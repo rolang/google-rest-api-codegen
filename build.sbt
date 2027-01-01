@@ -1,43 +1,9 @@
-ThisBuild / description := "Google Cloud client code generator"
-ThisBuild / organization := "dev.rolang"
-ThisBuild / licenses := Seq(License.MIT)
-ThisBuild / homepage := Some(url("https://github.com/rolang/google-rest-api-codegen"))
 ThisBuild / scalaVersion := "3.8.3"
-ThisBuild / version ~= { v => if (v.contains('+')) s"${v.replace('+', '-')}-SNAPSHOT" else v }
-ThisBuild / versionScheme := Some("early-semver")
-ThisBuild / scmInfo := Some(
-  ScmInfo(
-    url("https://github.com/rolang/google-rest-api-codegen"),
-    "scm:git@github.com:rolang/google-rest-api-codegen.git"
-  )
-)
-ThisBuild / developers := List(
-  Developer(
-    id = "rolang",
-    name = "Roman Langolf",
-    email = "rolang@pm.me",
-    url = url("https://rolang.dev")
-  )
-)
+ThisBuild / publish / skip := true
 
 lazy val testSettings = Seq(
   Compile / scalacOptions ++= Seq("-Xmax-inlines:64"),
   scalacOptions -= "-Xfatal-warnings"
-)
-
-lazy val publishSettings = List(
-  publishTo := {
-    val centralSnapshots = "https://central.sonatype.com/repository/maven-snapshots/"
-    if (isSnapshot.value) Some("central-snapshots" at centralSnapshots)
-    else localStaging.value
-  }
-)
-
-lazy val noPublish = Seq(
-  publish := {},
-  publishLocal := {},
-  publishArtifact := false,
-  publish / skip := true
 )
 
 val sttpClient4Version = "4.0.13"
@@ -50,24 +16,15 @@ val jsoniterVersion = "2.38.12"
 
 val munitVersion = "1.2.1"
 
-val upickleVersion = "4.4.3"
-
 addCommandAlias("fmt", "all scalafmtSbt scalafmt test:scalafmt")
 
 lazy val root = (project in file("."))
-  .aggregate(
-    core.native,
-    core.jvm,
-    exampleJsoniterJson.native,
-    exampleJsoniterJson.jvm,
-    cli
-  )
+  .aggregate(exampleJsoniterJson)
   .aggregate(testProjects.componentProjects.map(p => LocalProject(p.id)) *)
-  .settings(noPublish)
 
 // for supporting code inspection / testing of generated code via test_gen.sh script
 lazy val testLocal = (project in file("test-local"))
-  .dependsOn(exampleJsoniterJson.jvm)
+  .dependsOn(exampleJsoniterJson)
   .settings(
     libraryDependencies ++= Seq(
       "com.softwaremill.sttp.client4" %% "core" % sttpClient4Version,
@@ -77,40 +34,9 @@ lazy val testLocal = (project in file("test-local"))
       "dev.zio" %% "zio" % zioVersion
     )
   )
-  .settings(noPublish)
 
-lazy val core = crossProject(JVMPlatform, NativePlatform)
-  .in(file("modules/core"))
-  .settings(publishSettings)
-  .settings(
-    name := "gcp-codegen",
-    moduleName := "gcp-codegen"
-  )
-  .settings(
-    libraryDependencies ++= Seq(
-      "com.lihaoyi" %%% "upickle" % upickleVersion
-    )
-  )
-
-lazy val cli = project
-  .in(file("modules/cli"))
-  .aggregate(core.native)
-  .dependsOn(core.native)
-  .enablePlugins(ScalaNativePlugin)
-  .settings(publishSettings)
-  .settings(
-    name := "gcp-codegen-cli",
-    moduleName := "gcp-codegen-cli",
-    nativeConfig := nativeConfig.value.withMultithreading(false)
-  )
-
-lazy val exampleJsoniterJson = crossProject(JVMPlatform, NativePlatform)
-  .in(file("modules/example-jsoniter-json"))
-  .settings(noPublish)
-  .settings(
-    name := "example-jsoniter-json",
-    moduleName := "example-jsoniter-json"
-  )
+lazy val exampleJsoniterJson = project
+  .in(file("modules/example-jsoniter-json/shared"))
   .settings(
     libraryDependencies ++= Seq(
       "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-core" % jsoniterVersion,
@@ -159,7 +85,6 @@ lazy val testProjects: CompositeProject = new CompositeProject {
           base = file("modules") / id
         )
         .settings(testSettings)
-        .settings(noPublish)
         .settings(
           Compile / sourceGenerators += codegenTask(
             apiName -> apiVersion,
@@ -174,42 +99,17 @@ lazy val testProjects: CompositeProject = new CompositeProject {
         )
 
       if (jsonCodec == "Jsoniter") {
-        p.dependsOn(exampleJsoniterJson.componentProjects.map(p => ClasspathDependency(p, p.configuration)) *)
+        p.dependsOn(exampleJsoniterJson)
       } else {
         p
       }
     }
 }
 
-lazy val cliBinFile: File = {
-  val cliTarget = new File("modules/cli/target/bin")
-
-  def normalise(s: String) = s.toLowerCase.replaceAll("[^a-z0-9]+", "")
-  val props = sys.props.toMap
-  val os = normalise(props.getOrElse("os.name", "")) match {
-    case p if p.startsWith("linux")                         => "linux"
-    case p if p.startsWith("windows")                       => "windows"
-    case p if p.startsWith("osx") || p.startsWith("macosx") => "macosx"
-    case _                                                  => "unknown"
-  }
-
-  val arch = (
-    normalise(props.getOrElse("os.arch", "")),
-    props.getOrElse("sun.arch.data.model", "64")
-  ) match {
-    case ("amd64" | "x64" | "x8664" | "x86", bits) => s"x86_${bits}"
-    case ("aarch64" | "arm64", bits)               => s"aarch$bits"
-    case _                                         => "unknown"
-  }
-
-  val name = s"gcp-codegen-$arch-$os"
-
-  cliTarget / name
-}
-
 lazy val buildCliBinary = taskKey[File]("Build the Blood generator used by the Scala tests")
 buildCliBinary := {
   import scala.sys.process._
+  val cliBinFile = target.value / (if (scala.util.Properties.isWin) "gcp-codegen.exe" else "gcp-codegen")
   IO.createDirectory(cliBinFile.getParentFile)
   val build = Process(Seq("blood", "build", "-o", cliBinFile.getAbsolutePath), file("modules/generator"))
   if (build.! != 0) sys.error("Blood generator build failed")
@@ -254,7 +154,7 @@ def codegenTask(
 
     val errs = scala.collection.mutable.ListBuffer.empty[String]
     (List(
-      s"./${cliBin.getPath()}",
+      cliBin.getAbsolutePath,
       s"-specs=${resourcePath(s"${apiName}_$apiVersion.json")}",
       s"-out-dir=${outSrcDir.getPath()}",
       s"-out-pkg=$basePkgName",

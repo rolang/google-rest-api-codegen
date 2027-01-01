@@ -11,3 +11,5 @@ example/out
 .env
 test-local
 out
+/gcp-codegen
+/gcp-codegen.exe

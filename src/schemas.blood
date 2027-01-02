@@ -97,8 +97,9 @@ fn schema(dir: str, id: str, n: std.json.DocNode, models: Set<str>, c: Config) -
     }
     out.push(codec_import(c))
     if c.jsoniter {
-        out.push("import com.github.plokhotnyuk.jsoniter_scala.macros.*\nimport ${c.pkg}.codecs.given\n")
+        out.push("import com.github.plokhotnyuk.jsoniter_scala.macros.*\n")
     }
+    let needs_string_codec = false
     let required_fields = Vec.new<str>()
     let defaults = Vec.new<str>()
     let enums = ""
@@ -139,10 +140,12 @@ fn schema(dir: str, id: str, n: std.json.DocNode, models: Set<str>, c: Config) -
         let field = if !c.jsoniter && key == "copy" { "@jsonField(\"copy\") copyValue" } else { name(key) }
         let prefix = "${docs(p)}  $field: "
         let t = scala_type(p, key, id, c)
+        if c.jsoniter && t.contains("${c.collection}[String]") { needs_string_codec = true }
         if alias { defaults.push("$prefix$t = None") }
         else if optional(p) || flag(p, "readOnly") { defaults.push("${prefix}Option[$t] = None") }
         else { required_fields.push("$prefix$t") }
     }
+    if needs_string_codec { out.push("import ${c.pkg}.codecs.given\n") }
     for d in move defaults { required_fields.push(move d) }
     out.push("case class $id(\n${std.text.join(required_fields, ",\n")}\n) {\n  def toJsonString: String = ")
     if c.jsoniter {

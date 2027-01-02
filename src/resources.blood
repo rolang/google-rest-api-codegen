@@ -1,0 +1,181 @@
+namespace codegen
+
+fn matches(path: str, pattern: str) -> bool {
+    let parts = pattern.split("*")
+    if parts.len() == 1 { return path == pattern }
+    if !path.starts_with(parts[0]) { return false }
+    let pos = parts[0].len()
+    for i in 1..parts.len()-1 {
+        if parts[i].is_empty() { continue }
+        let start = path.find_from(parts[i], pos) ?? path.len()
+        if start == path.len() { return false }
+        pos = start + parts[i].len()
+    }
+    path[pos..path.len()].ends_with(parts[parts.len()-1])
+}
+
+fn included(path: str, filters: Vec<str>) -> bool {
+    let positive = false
+    let found = false
+    for pattern in filters {
+        if pattern.is_empty() { continue }
+        if pattern.starts_with("!") {
+            if matches(path, pattern[1..pattern.len()]) { return false }
+        } else {
+            positive = true
+            if matches(path, pattern) { found = true }
+        }
+    }
+    !positive || found
+}
+
+fn snake(key: str) -> str {
+    let s = name(key)
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if std.text.is_ascii_upper(b) && i+1 < s.len() && std.text.is_ascii_lower(s.byte(i+1)) {
+            out.push("_")
+            out.push_byte(std.text.ascii_lower(b))
+        } else if b < 128 { out.push_byte(b) }
+    }
+    out
+}
+
+fn resources(root: std.json.DocNode, parent: std.json.DocNode, prefix: str, dir: str,
+    pkg: str, models: Set<str>, c: Config) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let count: u64 = 0
+    let .Some(children) = parent.get("resources") else { return 0 }
+    for f in members(children) {
+        let key = f.key_str()
+        let path = "$prefix$key"
+        let id = capital(key)
+        if f.value.get("methods") is .Some(methods) && included(path, c.filters) {
+            let out = "package $pkg\n\nimport ${c.pkg}.schemas.*\nimport ${c.pkg}.resources.*\n\nobject $id {\n"
+            for m in members(methods) {
+                out.push(method(root, m.key_str(), m.value, models, c))
+            }
+            out.push("}\n")
+            std.sys.Fs.make_dir_all(dir)?
+            write(dir, id, out)?
+            count = count + 1
+        }
+        let part = snake(key)
+        count = count + resources(root, f.value, "$path.", "$dir/$part", "$pkg.$part", models, c)?
+    }
+    count
+}
+
+fn placeholders(path: str) -> Vec<str> {
+    let vars = Vec.new<str>()
+    let pos: u64 = 0
+    while pos < path.len() {
+        let start = path.find_from("{", pos) ?? path.len()
+        if start == path.len() { break }
+        let end = path.find_from("}", start) ?? path.len()
+        if end == path.len() { break }
+        vars.push(path[start+1..end].clone())
+        pos = end + 1
+    }
+    vars
+}
+
+fn segments(path: str) -> str {
+    let out = Vec.new<str>()
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        let vars = placeholders(part)
+        let expr = quote(part)
+        if vars.len() == 1 && part == "{${vars[0]}}" { expr = name(vars[0]) }
+        else if !vars.is_empty() {
+            expr = "s$expr"
+            for v in vars { expr = expr.replace("{$v}", "$${${name(v)}}") }
+        }
+        out.push("sttp.model.Uri.PathSegment($expr)")
+    }
+    "List(${std.text.join(out, ", ")})"
+}
+
+fn body_type(m: std.json.DocNode, key: str, models: Set<str>, c: Config) -> str {
+    let .Some(body) = m.get(key) else { return "" }
+    let reference = text(body.get("items") ?? body, "$$ref")
+    if !reference.is_empty() && !models.contains(reference) { return "" }
+    scala_type(body, "", "", c)
+}
+
+fn method(root: std.json.DocNode, key: str, m: std.json.DocNode, models: Set<str>, c: Config) -> str {
+    let flat = text(m, "flatPath")
+    let path = if flat.is_empty() { text(m, "path") } else { flat.clone() }
+    let vars = placeholders(flat)
+    let args = Vec.new<str>()
+    let defaults = Vec.new<str>()
+    let query = Vec.new<str>()
+    let out = docs(m)
+    for v in vars { args.push("    ${name(v)}: String") }
+    let params = m.get("parameters") ?? m
+    let parameters = if m.get("parameters").is_some() { members(params) } else { [] }
+    for f in parameters {
+        let p = f.value
+        let location = text(p, "location")
+        if location == "path" && !vars.is_empty() {
+            out.push(docs(p))
+            continue
+        }
+        let wire = f.key_str()
+        let id = name(wire)
+        let t = scala_type(p, wire, "", c)
+        if flag(p, "required") {
+            args.push("${docs(p)}    $id: $t")
+            if location == "query" { query.push("Map(${quote(wire)} -> $id.toString)") }
+        } else {
+            defaults.push("${docs(p)}    $id: Option[$t] = None")
+            if location == "query" { query.push("$id.map(p => Map(${quote(wire)} -> p.toString)).getOrElse(Map.empty)") }
+        }
+    }
+    let common = "QueryParameters.empty"
+    let uri = "endpointUrl.addPathSegments(${segments(path)})"
+    let body = ""
+    let media = m.get("mediaUpload") ?? m
+    let protocols = media.get("protocols") ?? media
+    if flag(m, "supportsMediaUpload") && media.get("protocols").is_some() && protocols.len() > 0 {
+        let modes = Vec.new<str>()
+        uri = "uploadProtocol match {\n"
+        for protocol in members(protocols) {
+            let mode = protocol.key_str()
+            modes.push(mode.clone())
+            let upload = text(protocol.value, "path")
+            if upload.contains("{+") && !flat.is_empty() {
+                upload = upload.replace(text(m, "path"), flat)
+            }
+            uri.push("      case ${quote(mode)} => endpointUrl.withPathSegments(${segments(upload)})\n")
+        }
+        uri.push("    }")
+        let default_mode = if modes.contains("simple") { "simple" } else { modes[0].clone() }
+        args.push("    uploadProtocol: ${literals(modes)} = ${quote(default_mode)}")
+        let common_params = root.get("parameters") ?? root
+        for p in members(common_params) {
+            if p.key_str() == "uploadType" {
+                let values = choices(p.value, "uploadType")
+                if !values.is_empty() { common = "QueryParameters(uploadType = Some(${quote(values[0])}))" }
+            }
+        }
+    } else {
+        let request = body_type(m, "request", models, c)
+        if !request.is_empty() {
+            args.push("    request: $request")
+            body = ".body(request.toJsonString)"
+        }
+    }
+    for d in move defaults { args.push(move d) }
+    args.push("    endpointUrl: sttp.model.Uri = ${c.pkg}.baseUrl")
+    args.push("    commonQueryParams: QueryParameters = $common")
+    query.push("commonQueryParams.value")
+    let response = body_type(m, "response", models, c)
+    let decoder = if response.is_empty() { "asEmptyResponse" } else { "asJson[$response]" }
+    if response.is_empty() { response = "String" }
+    let verb = std.text.ascii_lower_str(text(m, "httpMethod"))
+    out.push("  def ${name(key)}(\n${std.text.join(args, ",\n")}\n  ): sttp.client4.Request[Either[sttp.client4.ResponseException[String], $response]] = {\n")
+    out.push("    val params = ${std.text.join(query, " ++ ")}\n    val requestUri = $uri\n")
+    out.push("    resourceRequest.$verb(requestUri.addParams(params))$body.response($decoder)\n  }\n\n")
+    out
+}

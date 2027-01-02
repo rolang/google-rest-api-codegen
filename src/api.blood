@@ -1,0 +1,80 @@
+namespace codegen
+
+fn api_source(root: std.json.DocNode, c: Config) -> str {
+    let out = comment("${text(root, "title")} ${text(root, "version")}\n${text(root, "description")}\n${text(root, "documentationLink")}")
+    out.push("package ${c.pkg}\n\nimport sttp.model.*\nimport sttp.client4.*\n\n")
+    out.push("val baseUrl: Uri = uri${quote(text(root, "baseUrl"))}\n")
+    out.push("val basePath: String = ${quote(text(root, "basePath"))}\n")
+    out.push("val rootUrl: Uri = uri${quote(text(root, "rootUrl"))}\n")
+    out.push(r#"
+opaque type QueryParameters = Map[String, String]
+object QueryParameters:
+  extension (m: QueryParameters) def value: Map[String, String] = m
+  val empty: QueryParameters = Map.empty
+
+  def apply(
+"#)
+    let args = Vec.new<str>()
+    let entries = Vec.new<str>()
+    let params = root.get("parameters") ?? root
+    for f in members(params) {
+        if text(f.value, "location") != "query" { continue }
+        let key = f.key_str()
+        let t = scala_type(f.value, key, "", c)
+        args.push("${docs(f.value)}    ${name(key)}: Option[$t] = None")
+        entries.push("${name(key)}.map(v => Map(${quote(key)} -> v.toString)).getOrElse(Map.empty)")
+    }
+    if entries.is_empty() { entries.push("Map.empty") }
+    out.push("${std.text.join(args, ",\n")}\n  ): QueryParameters =\n    ${std.text.join(entries, " ++\n    ")}\n")
+    if root.get("endpoints") is .Some(endpoints) {
+        let seen = Map.new<str, u64>()
+        let it = endpoints.elems()
+        while it.next(endpoints) is .Some(e) {
+            if seen.len() == 0 { out.push("\nenum Endpoint(val location: String, val url: Uri):\n") }
+            let loc = text(e, "location")
+            let count = (seen.lookup(loc) ?? 0) + 1
+            seen.insert(loc.clone(), count)
+            let suffix = if count == 1 { "" } else { "$count" }
+            out.push("${docs(e)}  case `$loc$suffix` extends Endpoint(${quote(loc)}, uri${quote(text(e, "endpointUrl"))})\n")
+        }
+    }
+    if c.jsoniter {
+        out.push("\nobject codecs:\n  import com.github.plokhotnyuk.jsoniter_scala.core.JsonValueCodec\n  import com.github.plokhotnyuk.jsoniter_scala.macros.JsonCodecMaker\n\n  given JsonValueCodec[${c.collection}[String]] = JsonCodecMaker.make\n")
+    }
+    out
+}
+
+fn support(c: Config) -> str {
+    let out = "package ${c.pkg}.resources\n\nimport sttp.model.*\nimport sttp.client4.*, sttp.client4.ResponseException.{DeserializationException, UnexpectedStatusCode}\n"
+    out.push(codec_import(c))
+    out.push("val resourceRequest: PartialRequest[Either[String, String]] = basicRequest.headers(Header.contentType(MediaType.ApplicationJson))\n\nexport ${c.pkg}.QueryParameters\n\n")
+    if c.jsoniter {
+        out.push(r#"def asJson[T : JsonValueCodec]: ResponseAs[Either[ResponseException[String], T]] =
+  asByteArrayAlways.mapWithMetadata((bytes, metadata) =>
+    if metadata.isSuccess then
+      try {
+        Right(readFromArray[T](bytes))
+      } catch {
+        case e: JsonReaderException =>
+          Left(DeserializationException(String(bytes, java.nio.charset.StandardCharsets.UTF_8), e, metadata))
+      }
+    else Left(UnexpectedStatusCode(String(bytes, java.nio.charset.StandardCharsets.UTF_8), metadata))
+  )
+"#)
+    } else {
+        out.push(r#"def asJson[T : JsonDecoder]: ResponseAs[Either[ResponseException[String], T]] =
+  asStringAlways.mapWithMetadata((body, metadata) =>
+    if metadata.isSuccess then body.fromJson[T].left.map(e => DeserializationException(body, Exception(e), metadata))
+    else Left(UnexpectedStatusCode(body, metadata))
+  )
+"#)
+    }
+    out.push(r#"
+def asEmptyResponse: ResponseAs[Either[ResponseException[String], String]] =
+  asStringAlways.mapWithMetadata((body, metadata) =>
+    if metadata.isSuccess then Right(body)
+    else Left(UnexpectedStatusCode(body, metadata))
+  )
+"#)
+    out
+}

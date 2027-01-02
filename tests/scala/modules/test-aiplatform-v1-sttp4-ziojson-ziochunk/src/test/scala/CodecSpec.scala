@@ -5,6 +5,14 @@ import zio.json.*
 import zio.json.ast.Json
 
 class CodecSpec extends munit.FunSuite {
+  test("round-trip copy and validate model source literals") {
+    val model = GoogleCloudAiplatformV1ModelSourceInfo(copyValue = Some(true), sourceType = Some("CUSTOM"))
+    val json = """{"copy":true,"sourceType":"CUSTOM"}"""
+    assertEquals(model.toJson, json)
+    assertEquals(json.fromJson[GoogleCloudAiplatformV1ModelSourceInfo], Right(model))
+    assert("""{"sourceType":"UNKNOWN"}""".fromJson[GoogleCloudAiplatformV1ModelSourceInfo].isLeft)
+  }
+
   test("decode as GoogleCloudAiplatformV1FunctionCall") {
     val json = """|{
                   |  "name": "func name",

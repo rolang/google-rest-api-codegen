@@ -1,119 +1,218 @@
-# (Experimental) Google APIs client code generator
+# Google REST API client generator for Scala 3
 
-![Maven Central Version](https://img.shields.io/maven-central/v/dev.rolang/gcp-codegen_3)
+`gcp-codegen` reads a Google [Discovery document](https://developers.google.com/discovery/v1/using)
+and writes Scala 3 models, JSON codecs, and sttp 4 request builders. The CLI is
+experimental. You supply authentication and an sttp backend when sending requests.
 
-⚠️ _This project is in an experimental stage (with a messy code base), use with care if you want to give it a try_.
+## Install
 
-Generates client code from Google's [disovery document](https://developers.google.com/discovery/v1/using) for your Scala (3) tech stack.  
-Currently it provides following configurations for generated code:
- - Http sources: [Sttp4](https://sttp.softwaremill.com/en/latest)
- - JSON codecs: [Jsoniter](https://github.com/plokhotnyuk/jsoniter-scala), [ZioJson](https://zio.dev/zio-json)
- - JSON Array collection type: `List`, `Vector`, `Array`, `ZioChunk`
+Download the binary for your machine from [GitHub Releases](https://github.com/rolang/google-rest-api-codegen/releases).
+The standalone CLI needs neither a JVM nor a Blood installation.
 
-__NOTE__: Generated code does not include authentication.
+| Platform | Release asset |
+| --- | --- |
+| Linux x86-64 | `gcp-codegen-linux-x86_64` |
+| Linux ARM64 | `gcp-codegen-linux-arm64` |
+| macOS Apple Silicon | `gcp-codegen-macos-arm64` |
 
-If you're using [http4s](https://github.com/http4s/http4s) and [circe](https://github.com/circe/circe) you may also want to check some similar projects:
- - [hamnis/google-discovery-scala](https://github.com/hamnis/google-discovery-scala)
- - [armanbilge/gcp4s](https://github.com/armanbilge/gcp4s)
+On Linux or macOS, rename the download to `gcp-codegen` and run `chmod +x gcp-codegen`.
+Each release includes `SHA256SUMS` for verifying downloads before renaming them.
 
-### Usage
+For example, on Linux x86-64:
 
-The generator can be used with any tool that can perform system calls to a command line executable or add Scala 3 dependencies (e.g. [scala command line](https://scala-cli.virtuslab.org/), [sbt 1](https://www.scala-sbt.org/1.x/docs/), [sbt 2](https://www.scala-sbt.org/2.x/docs/en/index.html), [mill](https://mill-build.org), etc.).  
-
-#### Usage via Scala command line example
-See example under [example/generate.scala](./example/generate.scala).
-
-```scala
-//> using scala 3.7.4
-//> using dep dev.rolang::gcp-codegen::0.0.12
-
-import gcp.codegen.*, java.nio.file.*, GeneratorConfig.*
-
-@main def run =
-  val files = Task(
-    specsInput = SpecsInput.StdIn,
-    config = GeneratorConfig(
-      outDir = Path.of("out"),
-      outPkg = "example.pubsub.v1",
-      httpSource = HttpSource.Sttp4,
-      jsonCodec = JsonCodec.Jsoniter,
-      arrayType = ArrayType.List,
-      preprocess = specs => specs
-    )
-  ).runAwait()
-  println(s"Generated ${files.length} files")
+```sh
+base=https://github.com/rolang/google-rest-api-codegen/releases/latest/download
+curl -fLO "$base/gcp-codegen-linux-x86_64"
+curl -fLO "$base/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+install -m 755 gcp-codegen-linux-x86_64 ./gcp-codegen
 ```
-Run example:
-```shell
-cat example/pubsub_v1.json | scala example/generate.scala
-```
-See output in `example/out`.
 
-#### Command-line executable usage
+## Generate a Pub/Sub client
 
-##### Configuration parameters (currently supported):
+Run these commands from the root of your Scala project. You can also use the
+[bundled Pub/Sub document](examples/pubsub_v1.json) instead of downloading it.
 
-| Configuration       | Description | Options | Default |
-| ------------------- | ---------------- | ------- | --- |
-| -specs              | Can be `stdin` or a path to the JSON file. | | |
-| -out-dir            | Output directory | | |
-| -out-pkg            | Output package |  | |
-| -http-source        | Generated http source. | [Sttp4](https://sttp.softwaremill.com/en/stable) | |
-| -json-codec         | Generated JSON codec | [Jsoniter](https://github.com/plokhotnyuk/jsoniter-scala), [ZioJson](https://zio.dev/zio-json)  | |
-| -jsoniter-json-type | In case of Jsoniter a fully qualified name of the custom type that can represent a raw Json value | |
-| -array-type         | Collection type for JSON arrays | `List`, `Vector`, `Array`, `ZioChunk` | `List` |
-| -include-resources  | Optional resource filter. | | |
-
-##### Jsoniter Json type and codec example
-Jsoniter doesn't ship with a type that can represent raw Json values to be used for mapping of `any` / `object` types,  
-but it provides methods to read / write raw values as bytes (related [issue](https://github.com/plokhotnyuk/jsoniter-scala/issues/1257)).  
-Given that we can create a custom type with a codec which can look for example like [that](modules/example-jsoniter-json/shared/src/main/scala/json.scala):
-```scala
-package example.jsoniter
-import com.github.plokhotnyuk.jsoniter_scala.core.*
-
-opaque type Json = Array[Byte]
-object Json:
-  def writeToJson[T: JsonValueCodec](v: T): Json = writeToArray[T](v)
-
-  given codec: JsonValueCodec[Json] = new JsonValueCodec[Json]:
-    override def decodeValue(in: JsonReader, default: Json): Json = in.readRawValAsBytes()
-    override def encodeValue(x: Json, out: JsonWriter): Unit = out.writeRawVal(x)
-    override val nullValue: Json = Array[Byte](0)
-
-  extension (v: Json)
-    def readAsUnsafe[T: JsonValueCodec]: T = readFromArray(v)
-    def readAs[T: JsonValueCodec]: Either[Throwable, T] =
-      try Right(readFromArray(v))
-      catch case t: Throwable => Left(t)
-```
-Then pass it as argument to the code generator like `-jsoniter-json-type=_root_.example.jsoniter.Json`.  
-Since this type and codec can be shared across generated clients it has to be provided (at least for now)
-instead of being generated for each client to avoid duplicated / redundant code.  
-
-##### Examples:
-
-_Command line binaries are not published (not yet).  
-A command line binary can be built from the source via `sbt buildCliBinary`.  
-The output directory is `modules/cli/target/bin`.  
-E.g. on Linux the output file will be like `modules/cli/target/bin/gcp-codegen-x86_64-linux`._
-
-```shell
-curl 'https://pubsub.googleapis.com/$discovery/rest?version=v1' > pubsub_v1.json
-
-# the path to the executable may be different
-./modules/cli/target/bin/gcp-codegen-x86_64-linux \
-  -out-dir=src/scala/main/generated \
-  -specs=./pubsub_v1.json \
+```sh
+curl -fsSL 'https://pubsub.googleapis.com/$discovery/rest?version=v1' -o pubsub_v1.json
+./gcp-codegen \
+  -specs=pubsub_v1.json \
+  -out-dir=src/main/scala \
   -out-pkg=gcp.pubsub.v1 \
   -http-source=sttp4 \
   -json-codec=ziojson \
-  -include-resources='projects.*,!projects.snapshots' # optional filters
+  -include-resources='projects.*,!projects.snapshots'
 ```
 
-### Building and testing
+The CLI writes files under `src/main/scala/gcp/pubsub/v1`. Use a dedicated
+package: regeneration overwrites matching files and leaves older files in place.
+With ZIO JSON, a property named `copy` becomes `copyValue` in Scala to avoid a
+conflict with the case class `copy` method. Its JSON key remains `copy`.
 
-Generate, compile and run tests for generated code
-```shell
-sbt buildCliBinary test
+For this example, add the following to `build.sbt` and run `sbt compile`:
+
+```scala
+scalaVersion := "3.10.1"
+Compile / scalacOptions += "-Xmax-inlines:64"
+libraryDependencies ++= Seq(
+  "com.softwaremill.sttp.client4" %% "core" % "4.2.0",
+  "dev.zio" %% "zio-json" % "1.1.3"
+)
 ```
+
+You can now build a request in Scala:
+
+```scala
+import gcp.pubsub.v1.resources.projects.Topics
+
+val request = Topics.get(projectsId = "my-project", topicsId = "my-topic")
+```
+
+### Generate sources automatically with sbt 2
+
+To generate the client during `sbt compile`, keep `pubsub_v1.json` next to
+`build.sbt` and add the snippet below alongside the Scala and library settings
+above. Skip the manual generation step, or remove its output first to avoid
+duplicate classes. This example uses `curl` and JDK 17+.
+
+Choose a [release](https://github.com/rolang/google-rest-api-codegen/releases)
+that includes CLI binaries. Replace `vX.Y.Z` with its tag, select the asset for
+your platform from the table above, and paste its SHA-256 from `SHA256SUMS`.
+
+```scala
+lazy val codegenCli = taskKey[File]("Fetch the pinned Google REST API generator")
+
+codegenCli := Def.uncached {
+  import scala.sys.process.*
+  import java.nio.file.{Files, StandardCopyOption}
+  import java.security.MessageDigest
+
+  val tag = "vX.Y.Z"
+  val asset = "gcp-codegen-linux-x86_64"
+  val sha256 = "<SHA-256 for this asset>"
+  val url = s"https://github.com/rolang/google-rest-api-codegen/releases/download/$tag/$asset"
+  val dir = file(sys.props("user.home")) / ".cache" / "gcp-codegen" / tag
+  val cli = dir / asset
+
+  def verified(f: File): Boolean =
+    f.isFile && java.util.HexFormat.of().formatHex(
+      MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(f.toPath))
+    ) == sha256
+
+  if (!verified(cli)) {
+    IO.createDirectory(dir)
+    val tmp = Files.createTempFile(dir.toPath, asset, ".part")
+    try {
+      if (Seq("curl", "-fsSL", url, "-o", tmp.toString).! != 0)
+        sys.error(s"Download failed: $url")
+      if (!verified(tmp.toFile)) sys.error(s"Checksum mismatch: $asset")
+      Files.move(tmp, cli.toPath, StandardCopyOption.ATOMIC_MOVE)
+    } finally Files.deleteIfExists(tmp)
+  }
+  if (!cli.canExecute && !cli.setExecutable(true)) sys.error(s"Cannot execute $cli")
+  cli
+}
+
+Compile / sourceGenerators += Def.task {
+  Def.uncached {
+    import scala.sys.process.*
+    val cli = codegenCli.value
+    val spec = baseDirectory.value / "pubsub_v1.json"
+    val out = (Compile / sourceManaged).value / "pubsub"
+    IO.delete(out)
+    val command = Seq(
+      cli.getAbsolutePath, s"-specs=$spec", s"-out-dir=$out",
+      "-out-pkg=gcp.pubsub.v1", "-http-source=sttp4", "-json-codec=ziojson"
+    )
+    if (command.! != 0) sys.error("Pub/Sub client generation failed")
+    (out ** "*.scala").get()
+  }
+}
+```
+
+Run `sbt compile`. The CLI stays in `~/.cache/gcp-codegen/<tag>/` across
+`sbt clean` runs. `Def.uncached` makes sbt check the binary and regenerate
+managed sources when you compile, so edits to the discovery document take
+effect without another download.
+
+## CLI options
+
+Both `-key=value` and `-key value` are supported.
+
+| Option | Description |
+| --- | --- |
+| `-specs` | Required. JSON file path or `stdin` for piped input. |
+| `-out-dir` | Required. Root directory for generated Scala sources. |
+| `-out-pkg` | Required. Base Scala package. |
+| `-http-source` | Required. `sttp4`. |
+| `-json-codec` | Required. `ziojson` or `jsoniter`. |
+| `-jsoniter-json-type` | Required for Jsoniter. Fully qualified Scala type for raw JSON values. |
+| `-array-type` | `List` (default), `Vector`, `Array`, or `ZioChunk`. For `ZioChunk`, add `"dev.zio" %% "zio" % "2.2.0"`. |
+| `-include-resources` | Comma-separated resource paths. `*` matches across dots. Prefix exclusions with `!`; exclusions take priority. All schemas are still generated. |
+
+### Jsoniter example
+
+Keep the sttp dependency, replace `zio-json` with these dependencies, and copy
+the [example raw JSON type and codec](tests/scala/modules/example-jsoniter-json/src/main/scala/json.scala)
+into your Scala sources. You can share this type across clients or supply your own
+type with a `JsonValueCodec` for arbitrary JSON values.
+
+```scala
+libraryDependencies ++= Seq(
+  "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-core" % "2.46.0",
+  "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-macros" % "2.46.0" % "compile-internal"
+)
+```
+
+```sh
+./gcp-codegen -specs=stdin -out-dir=src/main/scala -out-pkg=gcp.pubsub.jsoniter.v1 \
+  -http-source=sttp4 -json-codec=jsoniter -jsoniter-json-type=_root_.example.jsoniter.Json \
+  < pubsub_v1.json
+```
+
+## Build and test from source
+
+Install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30).
+From the repository root:
+
+```sh
+blood check
+blood test
+blood build --release -o gcp-codegen
+./examples/generate.sh
+```
+
+The generator lives in `src/`, with Blood tests in `src/generator_tests.blood`.
+The example script generates a Pub/Sub client in `examples/out/`.
+
+### Scala integration tests
+
+The Scala integration tests require a JDK, sbt 2, and the Pub/Sub emulator on
+port 8085. The sbt project in `tests/scala` builds the Blood CLI automatically,
+generates clients from `tests/specs` for 24 configurations, compiles them, and
+runs the codec and emulator tests. The build pins sbt 2.1.4. Use `sbt testFull`
+to run all tests or `sbt test` for incremental testing. From the repository root:
+
+```sh
+cd tests/scala
+docker compose up -d
+sbt testFull
+docker compose down
+```
+
+Alternatively, from the repository root with rootless Podman:
+
+```sh
+cd tests/scala
+podman run -d --rm --name codegen-pubsub -p 127.0.0.1:8085:8085 \
+  gcr.io/google.com/cloudsdktool/cloud-sdk:542.0.0-emulators \
+  gcloud beta emulators pubsub start --project=any --host-port=0.0.0.0:8085
+sbt testFull
+podman stop codegen-pubsub
+```
+
+## Releases
+
+Pushing a `v*` tag runs the tests and builds the three binaries. After all jobs
+pass, CI attaches the binaries and checksums to the matching GitHub release,
+creating it if needed. Branch pushes and pull requests do not publish releases.

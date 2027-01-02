@@ -1,0 +1,71 @@
+namespace codegen
+
+pub struct Invalid { message: str }
+
+fn required(args: Map<str, str>, key: str) -> str fails { Invalid } {
+    let value = args.lookup(key) ?? ""
+    if value.is_empty() { fail Invalid { message: "Missing $key" } }
+    value
+}
+
+fn parse_args(args: Vec<str>) -> (str, Config) fails { Invalid } {
+    let flags = Map.new<str, str>()
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].trim()
+        let eq = arg.find("=") ?? arg.len()
+        i = i + 1
+        let value = if eq < arg.len() { arg[eq+1..arg.len()].trim() }
+            else if i < args.len() {
+                i = i + 1
+                args[i-1].trim()
+            } else { fail Invalid { message: "Missing value for $arg" } }
+        flags.insert(std.text.ascii_lower_str(arg[0..eq].trim()), move value)
+    }
+    let specs = required(flags, "-specs")?
+    let dir = required(flags, "-out-dir")?
+    let pkg = required(flags, "-out-pkg")?
+    if std.text.ascii_lower_str(required(flags, "-http-source")?) != "sttp4" {
+        fail Invalid { message: "Invalid -http-source" }
+    }
+    let codec = std.text.ascii_lower_str(required(flags, "-json-codec")?)
+    let json_type = match codec {
+        "jsoniter" => required(flags, "-jsoniter-json-type")?,
+        "ziojson" => "zio.json.ast.Json",
+        _ => fail Invalid { message: "Invalid -json-codec" },
+    }
+    let collection = match std.text.ascii_lower_str(flags.lookup("-array-type") ?? "list") {
+        "list" => "List",
+        "vector" => "Vector",
+        "array" => "Array",
+        "ziochunk" => "zio.Chunk",
+        _ => fail Invalid { message: "Invalid -array-type" },
+    }
+    let filters = (flags.lookup("-include-resources") ?? "").split(",")
+    (specs, Config { dir, pkg, json_type, collection, filters, jsoniter: codec == "jsoniter" })
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { Invalid, std.sys.IoError, std.Malformed } {
+    let (input, config) = try { parse_args(std.os.args())? } catch {
+        Invalid { message } => {
+            std.sys.Stdio.eprintln("Invalid arguments: $message")
+            fail Invalid { message }
+        },
+    }
+    let content = if input == "stdin" {
+        std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    } else { std.sys.Fs.read_text(input)? }
+    let count = try { generate(content, config)? } catch {
+        Invalid { message } => {
+            std.sys.Stdio.eprintln("Failure on code generation: $message")
+            fail Invalid { message }
+        },
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("Invalid JSON in $input")
+            fail Invalid { message: "Invalid JSON" }
+        },
+        _ => ?,
+    }
+    std.sys.Stdio.write_out("Generated $count files\n")?
+}

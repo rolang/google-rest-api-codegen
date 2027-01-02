@@ -51,11 +51,16 @@ fn resources(root: std.json.DocNode, parent: std.json.DocNode, prefix: str, dir:
         let path = "$prefix$key"
         let id = capital(key)
         if f.value.get("methods") is .Some(methods) && included(path, c.filters) {
-            let out = "package $pkg\n\nimport ${c.pkg}.schemas.*\nimport ${c.pkg}.resources.*\n\nobject $id {\n"
+            let body = ""
+            let needs_schemas = false
             for m in members(methods) {
-                out.push(method(root, m.key_str(), m.value, models, c))
+                let (code, uses_schemas) = method(root, m.key_str(), m.value, models, c)
+                body.push(code)
+                if uses_schemas { needs_schemas = true }
             }
-            out.push("}\n")
+            let out = "package $pkg\n\n"
+            if needs_schemas { out.push("import ${c.pkg}.schemas.*\n") }
+            out.push("import ${c.pkg}.resources.*\n\nobject $id {\n$body}\n")
             std.sys.Fs.make_dir_all(dir)?
             write(dir, id, out)?
             count = count + 1
@@ -96,14 +101,20 @@ fn segments(path: str) -> str {
     "List(${std.text.join(out, ", ")})"
 }
 
-fn body_type(m: std.json.DocNode, key: str, models: Set<str>, c: Config) -> str {
-    let .Some(body) = m.get(key) else { return "" }
-    let reference = text(body.get("items") ?? body, "$$ref")
-    if !reference.is_empty() && !models.contains(reference) { return "" }
-    scala_type(body, "", "", c)
+fn schema_reference(n: std.json.DocNode) -> str {
+    if n.get("items") is .Some(item) { return schema_reference(item) }
+    text(n, "$$ref")
 }
 
-fn method(root: std.json.DocNode, key: str, m: std.json.DocNode, models: Set<str>, c: Config) -> str {
+fn body_type(m: std.json.DocNode, key: str, models: Set<str>, c: Config) -> (str, bool) {
+    let .Some(body) = m.get(key) else { return ("", false) }
+    let reference = schema_reference(body)
+    if !reference.is_empty() && !models.contains(reference) { return ("", false) }
+    (scala_type(body, "", "", c), !reference.is_empty())
+}
+
+fn method(root: std.json.DocNode, key: str, m: std.json.DocNode, models: Set<str>, c: Config) -> (str, bool) {
+    let uses_schemas = false
     let flat = text(m, "flatPath")
     let path = if flat.is_empty() { text(m, "path") } else { flat.clone() }
     let vars = placeholders(flat)
@@ -124,6 +135,7 @@ fn method(root: std.json.DocNode, key: str, m: std.json.DocNode, models: Set<str
         let wire = f.key_str()
         let id = name(wire)
         let t = scala_type(p, wire, "", c)
+        if !schema_reference(p).is_empty() { uses_schemas = true }
         if flag(p, "required") {
             args.push("${docs(p)}    $id: $t")
             if location == "query" { query.push("Map(${quote(wire)} -> $id.toString)") }
@@ -160,7 +172,8 @@ fn method(root: std.json.DocNode, key: str, m: std.json.DocNode, models: Set<str
             }
         }
     } else {
-        let request = body_type(m, "request", models, c)
+        let (request, request_schema) = body_type(m, "request", models, c)
+        if request_schema { uses_schemas = true }
         if !request.is_empty() {
             args.push("    request: $request")
             body = ".body(request.toJsonString)"
@@ -170,12 +183,12 @@ fn method(root: std.json.DocNode, key: str, m: std.json.DocNode, models: Set<str
     args.push("    endpointUrl: sttp.model.Uri = ${c.pkg}.baseUrl")
     args.push("    commonQueryParams: QueryParameters = $common")
     query.push("commonQueryParams.value")
-    let response = body_type(m, "response", models, c)
+    let (response, response_schema) = body_type(m, "response", models, c)
     let decoder = if response.is_empty() { "asEmptyResponse" } else { "asJson[$response]" }
     if response.is_empty() { response = "String" }
     let verb = std.text.ascii_lower_str(text(m, "httpMethod"))
     out.push("  def ${name(key)}(\n${std.text.join(args, ",\n")}\n  ): sttp.client4.Request[Either[sttp.client4.ResponseException[String], $response]] = {\n")
     out.push("    val params = ${std.text.join(query, " ++ ")}\n    val requestUri = $uri\n")
     out.push("    resourceRequest.$verb(requestUri.addParams(params))$body.response($decoder)\n  }\n\n")
-    out
+    (out, uses_schemas || response_schema)
 }

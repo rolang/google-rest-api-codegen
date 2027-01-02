@@ -58,11 +58,45 @@ test "nested schemas, enum arrays, empty references and flat paths" {
         assert model.contains("meta: PostMeta")
         assert model.contains("tags: Vector[Post.Tags]")
         assert model.contains("enum Tags")
+        assert !model.contains("import gcp.client.codecs.given")
         let client = std.sys.Fs.read_text("out/gcp/client/resources/blog_posts/Articles.scala")?
+        assert client.contains("import gcp.client.schemas.*")
         assert client.contains("id: String")
         assert client.contains(r#"s"${id}:read""#)
         assert client.contains(r#"Map("a.b" -> p.toString)"#)
         assert client.contains("response(asJson[Post])")
+    }
+}
+
+test "imports follow string collections and emitted schema references" {
+    let spec = r#"{
+      "name": "demo", "baseUrl": "https://example.org/", "rootUrl": "https://example.org/",
+      "schemas": {
+        "Empty": {},
+        "Post": {"properties": {
+          "tags": {"type":"array", "items":{"type":"string"}, "description":"Optional tags."}
+        }}
+      },
+      "resources": {
+        "posts": {"methods": {
+          "create": {"httpMethod":"POST", "path":"posts", "request":{"$ref":"Post"}},
+          "delete": {"httpMethod":"DELETE", "path":"posts"}
+        }},
+        "drafts": {"methods": {
+          "delete": {"httpMethod":"DELETE", "path":"drafts", "response":{"$ref":"Empty"}}
+        }}
+      }
+    }"#
+    provide { std.sys.MemFs } {
+        let c = Config { dir: "out", pkg: "gcp.client", collection: "Vector",
+            json_type: "example.Json", jsoniter: true, filters: [] }
+        let _ = generate(spec, c)?
+        let model = std.sys.Fs.read_text("out/gcp/client/schemas/Post.scala")?
+        assert model.contains("import gcp.client.codecs.given")
+        let posts = std.sys.Fs.read_text("out/gcp/client/resources/Posts.scala")?
+        assert posts.contains("import gcp.client.schemas.*")
+        let drafts = std.sys.Fs.read_text("out/gcp/client/resources/Drafts.scala")?
+        assert !drafts.contains("import gcp.client.schemas.*")
     }
 }
 
@@ -97,5 +131,6 @@ test "ZioJson media upload selects simple protocol and preserves the upload path
         assert client.contains("PathSegment(id)")
         assert client.contains("response(asEmptyResponse)")
         assert !client.contains("request: Item")
+        assert !client.contains("import gcp.test.schemas.*")
     }
 }
